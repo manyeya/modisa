@@ -113,9 +113,19 @@ async fn site_data() -> i32 {
     use crate::integrations::targets::{LIFECYCLE, SESSION, TARGETS};
     let agents: Vec<_> = crate::config::agents::builtin_agents().into_iter().filter(|a| a.id != "generic").collect();
     let names = |kind: &str| TARGETS.iter().filter(|t| t.kind == kind).map(|t| t.name).collect::<Vec<_>>().join(", ");
-    let plugins = match plugin_search::find(&[], 100).await {
-        Ok(s) => serde_json::json!(s.results),
-        Err(e) => serde_json::json!({ "error": e }),
+    // GitHub's search API turns some requests away (a 403 secondary rate limit, a slow answer), and in CI one such
+    // answer fails the whole site build, so try up to three times, half a minute apart, before giving up.
+    let mut attempt = 0;
+    let plugins = loop {
+        attempt += 1;
+        match plugin_search::find(&[], 100).await {
+            Ok(s) => break serde_json::json!(s.results),
+            Err(e) if attempt >= 3 => break serde_json::json!({ "error": e }),
+            Err(e) => {
+                eprintln!("plugin directory, try {attempt} of 3: {e}");
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        }
     };
     let data = serde_json::json!({
         "agents": agents,
